@@ -35,71 +35,105 @@ Construir un pipeline **ETL** reproducible y orquestado que:
 
 ```mermaid
 flowchart LR
-  %% ======= ARQUITECTURA DE ALTO NIVEL =======
+  %% ======= ARQUITECTURA DE ALTO NIVEL (ENTREGA 2) =======
 
   %% Fuentes (origen de datos)
   subgraph Sources
-    CSV_OLD[CSV viejo<br/>Prestadores]
-    API_SRC[API prestadores]
-    CSV_NEW[CSV calidad del agua]
+    CSV_OLD["CSV viejo prestadores"]
+    API_SRC["API prestadores"]
+    CSV_NEW["CSV calidad del agua"]
   end
 
-  %% Orquestación
-  subgraph Airflow
-    DAG[DAG etl<br/>orquestación]
-  end
+  %% Airflow: cadena de tareas ETL batch
+  subgraph Airflow_ETL["Airflow - ETL batch"]
+    EXTRACT_OLD["extract_old (PythonOperator)"]
+    EXTRACT_NEW["extract_new (PythonOperator)"]
+    EXTRACT_API["extract_api (PythonOperator)"]
 
-  %% Procesamiento ETL (ejecutado por Airflow)
-  subgraph Processing
-    EXTRACT[extract_*<br/>stg_old / stg_api / stg_new]
-    TRANSFORM[transform<br/>normalización + imputación]
-    MERGE[merge_clean_sql<br/>consolidación prestadores]
-    VALIDATE[validate<br/>DQ Quickcheck]
+    TRANSFORM["transform (normalización e imputación)"]
+    MERGE["merge_clean_sql (consolidación prestadores)"]
+    GE_CHK["ge_chk_clean_staging (Great Expectations)"]
+
+    BUILD_DIM_GEO["build_dim_geo (BashOperator)"]
+    BUILD_DIM_PRES["build_dim_prestadores (BashOperator)"]
+    BUILD_DIM_PREST["build_dim_prestacion (BashOperator)"]
+    BUILD_DIM_CAL["build_dim_calidad (BashOperator)"]
+    ADD_GEO_FKS["add_geo_fks (BashOperator)"]
   end
 
   %% Almacenamiento (Data Warehouse en PostgreSQL)
-  subgraph Warehouse_PostgreSQL
-    STG[(stg_old / stg_api / stg_new)]
-    CLEAN[(clean_staging / clean_calidad)]
-    DIM_GEO[(dim_geo)]
-    DIM_PRES[(dim_prestadores)]
-    DIM_PREST[(dim_prestacion_geo)]
-    DIM_CAL[(dim_calidad_geo)]
+  subgraph Warehouse_PostgreSQL["Data Warehouse - PostgreSQL"]
+    STG[("stg_old / stg_api / stg_new")]
+    CLEAN[("clean_staging / clean_calidad")]
+
+    DIM_GEO[("dim_geo")]
+    DIM_PRES[("dim_prestadores")]
+    DIM_PREST[("dim_prestacion_geo")]
+    DIM_CAL[("dim_calidad_geo")]
+    FACT_SERV[("fact_servicio")]
+    RT_METRICS[("rt_rups_metrics")]
   end
 
-  %% Consumo (BI)
-  subgraph BI
-    PBI[Power BI<br/>KPIs & dashboards]
+  %% Streaming (Kafka)
+  subgraph Streaming_Kafka["Streaming - Kafka"]
+    PROD["Kafka producer (métricas desde DW)"]
+    TOPIC[("Topic etl_p3.rups.metrics")]
+    CONS["Kafka consumer (hacia rt_rups_metrics)"]
   end
 
-  %% Flujos desde las fuentes hacia el ETL
-  CSV_OLD --> EXTRACT
-  API_SRC --> EXTRACT
-  CSV_NEW --> EXTRACT
+  %% Consumo (BI batch + real-time)
+  subgraph BI["BI y Dashboards"]
+    PBI["Power BI (KPIs y dashboards batch)"]
+    ST_RT["Streamlit (dashboard tiempo real)"]
+  end
 
-  %% Airflow orquesta cada etapa del procesamiento
-  DAG --> EXTRACT
-  DAG --> TRANSFORM
-  DAG --> MERGE
-  DAG --> VALIDATE
+  %% ----- Flujos desde las fuentes hacia el ETL -----
+  CSV_OLD --> EXTRACT_OLD
+  API_SRC --> EXTRACT_API
+  CSV_NEW --> EXTRACT_NEW
 
-  %% Persistencia por capas en el warehouse
-  EXTRACT --> STG
-  TRANSFORM --> CLEAN
+  %% Cadena de tareas de Airflow (como en el DAG)
+  EXTRACT_OLD --> TRANSFORM
+  EXTRACT_NEW --> TRANSFORM
+  EXTRACT_API --> TRANSFORM
+  TRANSFORM --> MERGE --> GE_CHK --> BUILD_DIM_GEO
+  BUILD_DIM_GEO --> BUILD_DIM_PRES
+  BUILD_DIM_GEO --> BUILD_DIM_PREST
+  BUILD_DIM_GEO --> BUILD_DIM_CAL
+  BUILD_DIM_PRES --> ADD_GEO_FKS
+  BUILD_DIM_PREST --> ADD_GEO_FKS
+  BUILD_DIM_CAL --> ADD_GEO_FKS
+
+  %% Persistencia de capas en el warehouse
+  TRANSFORM --> STG
+  STG --> CLEAN
   MERGE --> CLEAN
-  VALIDATE --> CLEAN
+  GE_CHK --> CLEAN
 
-  %% Modelo snowflake (geo central + dimensiones colgantes)
-  CLEAN --> DIM_GEO
-  DIM_GEO --> DIM_PRES
-  DIM_GEO --> DIM_PREST
-  DIM_GEO --> DIM_CAL
+  BUILD_DIM_GEO --> DIM_GEO
+  BUILD_DIM_PRES --> DIM_PRES
+  BUILD_DIM_PREST --> DIM_PREST
+  BUILD_DIM_CAL --> DIM_CAL
 
-  %% Salida hacia BI
+  CLEAN --> FACT_SERV
+
+  %% Salida batch hacia BI (Power BI)
   DIM_PRES --> PBI
   DIM_PREST --> PBI
   DIM_CAL --> PBI
+  FACT_SERV --> PBI
+
+  %% Streaming: DW -> Kafka -> tabla tiempo real
+  FACT_SERV --> PROD
+  DIM_GEO --> PROD
+  PROD --> TOPIC --> CONS
+  CONS --> RT_METRICS
+
+  %% Real-time dashboard sobre tabla rt_rups_metrics
+  RT_METRICS --> ST_RT
+
 ```
+
 
 ---
 
